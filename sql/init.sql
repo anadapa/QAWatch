@@ -1,0 +1,139 @@
+CREATE TABLE IF NOT EXISTS projects (
+    id BIGINT PRIMARY KEY,
+    name VARCHAR(255),
+    path_with_namespace VARCHAR(512) NOT NULL UNIQUE,
+    web_url VARCHAR(1024),
+    default_branch VARCHAR(255),
+    visibility VARCHAR(50),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS schedules (
+    id BIGINT PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    description VARCHAR(512),
+    ref VARCHAR(255),
+    cron VARCHAR(255),
+    cron_timezone VARCHAR(128),
+    active BOOLEAN NOT NULL DEFAULT false,
+    next_run_at TIMESTAMPTZ,
+    owner_username VARCHAR(255),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS pipelines (
+    id BIGINT PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    iid INTEGER,
+    sha VARCHAR(64),
+    ref VARCHAR(255),
+    source VARCHAR(64),
+    status VARCHAR(64) NOT NULL,
+    created_at TIMESTAMPTZ,
+    updated_at_gitlab TIMESTAMPTZ,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    duration DOUBLE PRECISION,
+    coverage DOUBLE PRECISION,
+    web_url VARCHAR(1024),
+    user_username VARCHAR(255),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id BIGINT PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    name VARCHAR(512),
+    stage VARCHAR(255) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    ref VARCHAR(255),
+    branch VARCHAR(255),
+    allow_failure BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ,
+    duration DOUBLE PRECISION,
+    queued_duration DOUBLE PRECISION,
+    coverage DOUBLE PRECISION,
+    web_url VARCHAR(1024),
+    runner_description VARCHAR(512),
+    user_username VARCHAR(255),
+    trace_summary TEXT,
+    failure_reason VARCHAR(1024),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS stages (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    duration DOUBLE PRECISION,
+    job_count INTEGER NOT NULL DEFAULT 0,
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_stage_project_pipeline_name UNIQUE (project_id, pipeline_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS metrics (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    job_id BIGINT REFERENCES jobs(id) ON DELETE CASCADE,
+    scope_key VARCHAR(255) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    value DOUBLE PRECISION NOT NULL,
+    unit VARCHAR(64),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_metric_scope_name UNIQUE (project_id, pipeline_id, scope_key, name)
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    job_id BIGINT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    file_type VARCHAR(255),
+    filename VARCHAR(512),
+    size BIGINT,
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_artifact_job_file_type UNIQUE (job_id, filename, file_type)
+);
+
+CREATE TABLE IF NOT EXISTS failures (
+    id BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+    job_id BIGINT NOT NULL UNIQUE REFERENCES jobs(id) ON DELETE CASCADE,
+    failure_reason VARCHAR(1024),
+    log_summary TEXT,
+    occurred_at TIMESTAMPTZ,
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS executions (
+    id BIGSERIAL PRIMARY KEY,
+    status VARCHAR(64) NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    projects_count INTEGER NOT NULL DEFAULT 0,
+    pipelines_count INTEGER NOT NULL DEFAULT 0,
+    jobs_count INTEGER NOT NULL DEFAULT 0,
+    error_message TEXT,
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS ix_pipelines_project_status_created ON pipelines(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS ix_jobs_project_stage_status ON jobs(project_id, stage, status);
+CREATE INDEX IF NOT EXISTS ix_schedules_project_ref ON schedules(project_id, ref);
+CREATE INDEX IF NOT EXISTS ix_failures_reason_time ON failures(failure_reason, occurred_at);

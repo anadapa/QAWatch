@@ -1,0 +1,2 @@
+"""GitLab pipeline collector package."""
+
