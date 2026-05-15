@@ -11,9 +11,12 @@ CREATE TABLE IF NOT EXISTS projects (
 
 CREATE TABLE IF NOT EXISTS schedules (
     id BIGINT PRIMARY KEY,
+    gitlab_schedule_id BIGINT UNIQUE,
+    schedule_name VARCHAR(512),
     project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     description VARCHAR(512),
     ref VARCHAR(255),
+    branch VARCHAR(255),
     cron VARCHAR(255),
     cron_timezone VARCHAR(128),
     active BOOLEAN NOT NULL DEFAULT false,
@@ -39,6 +42,22 @@ CREATE TABLE IF NOT EXISTS pipelines (
     coverage DOUBLE PRECISION,
     web_url VARCHAR(1024),
     user_username VARCHAR(255),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS schedule_executions (
+    id BIGSERIAL PRIMARY KEY,
+    schedule_id BIGINT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    pipeline_id BIGINT NOT NULL UNIQUE REFERENCES pipelines(id) ON DELETE CASCADE,
+    execution_date TIMESTAMPTZ,
+    status VARCHAR(64) NOT NULL,
+    duration DOUBLE PRECISION,
+    commit_sha VARCHAR(64),
+    branch VARCHAR(255),
+    pass_count INTEGER NOT NULL DEFAULT 0,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    skip_count INTEGER NOT NULL DEFAULT 0,
     created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -137,3 +156,5 @@ CREATE INDEX IF NOT EXISTS ix_pipelines_project_status_created ON pipelines(proj
 CREATE INDEX IF NOT EXISTS ix_jobs_project_stage_status ON jobs(project_id, stage, status);
 CREATE INDEX IF NOT EXISTS ix_schedules_project_ref ON schedules(project_id, ref);
 CREATE INDEX IF NOT EXISTS ix_failures_reason_time ON failures(failure_reason, occurred_at);
+CREATE INDEX IF NOT EXISTS ix_schedules_schedule_name ON schedules(schedule_name);
+CREATE INDEX IF NOT EXISTS ix_schedule_executions_schedule_date ON schedule_executions(schedule_id, execution_date);

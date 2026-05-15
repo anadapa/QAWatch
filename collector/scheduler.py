@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from datetime import timedelta
 
 from collector.config import get_settings
 from collector.extractor import GitLabExtractor
@@ -39,7 +40,11 @@ def run_once() -> None:
     transformer = GitLabTransformer()
     with session_scope() as session:
         loader = PostgresLoader(session)
-        raw = extractor.extract(updated_after=loader.latest_pipeline_update())
+        updated_after = None if settings.collector_force_full_sync else loader.latest_pipeline_update()
+        if updated_after is None:
+            updated_after = utcnow() - timedelta(days=settings.gitlab_initial_lookback_days)
+            logger.info("Using initial GitLab lookback updated_after=%s", updated_after.isoformat())
+        raw = extractor.extract(updated_after=updated_after)
         transformed = transformer.transform(raw)
         loader.load(transformed)
 

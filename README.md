@@ -30,6 +30,8 @@ Variables principales:
 - `GITLAB_GROUP_IDS`: grupos separados por coma, incluye subgrupos
 - `STREAMLIT_PORT`
 - `COLLECTOR_INTERVAL_SECONDS`
+- `GITLAB_INITIAL_LOOKBACK_DAYS`: ventana inicial cuando la base está vacía.
+- `GITLAB_MAX_PIPELINES_PER_PROJECT`: límite de pipelines por proyecto en cada corrida.
 
 El token de GitLab debe tener permisos de lectura de API sobre los proyectos o grupos configurados.
 

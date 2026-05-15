@@ -41,3 +41,30 @@ def heatmap_jobs(frame: pd.DataFrame) -> go.Figure:
     pivot = frame.pivot_table(index="stage", columns="status", values="id", aggfunc="count", fill_value=0)
     return px.imshow(pivot, text_auto=True, aspect="auto", title="Jobs por stage y estado")
 
+
+def schedule_counts_timeline(frame: pd.DataFrame) -> go.Figure:
+    if frame.empty:
+        return empty("Evolución pass/fail/skip")
+    data = frame.melt(
+        id_vars=["execution_date", "schedule_name"],
+        value_vars=["pass_count", "fail_count", "skip_count"],
+        var_name="metric",
+        value_name="count",
+    )
+    return px.line(data, x="execution_date", y="count", color="metric", line_dash="schedule_name", markers=True, title="Evolución pass/fail/skip")
+
+
+def schedule_status_heatmap(frame: pd.DataFrame) -> go.Figure:
+    if frame.empty:
+        return empty("Estabilidad por schedule")
+    data = frame.copy()
+    data["day"] = pd.to_datetime(data["execution_date"], utc=True).dt.date
+    data["is_failed"] = data["status"].eq("failed").astype(int)
+    pivot = data.pivot_table(index="schedule_name", columns="day", values="is_failed", aggfunc="max", fill_value=0)
+    return px.imshow(pivot, text_auto=True, aspect="auto", title="Mapa de regresiones")
+
+
+def schedule_duration_trend(frame: pd.DataFrame) -> go.Figure:
+    if frame.empty:
+        return empty("Duración histórica")
+    return px.line(frame, x="execution_date", y="duration", color="schedule_name", markers=True, title="Duración histórica")

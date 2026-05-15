@@ -31,9 +31,12 @@ class Project(TimestampMixin, Base):
 class Schedule(TimestampMixin, Base):
     __tablename__ = "schedules"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    gitlab_schedule_id: Mapped[int | None] = mapped_column(BigInteger, unique=True, index=True)
+    schedule_name: Mapped[str | None] = mapped_column(String(512), index=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
     description: Mapped[str | None] = mapped_column(String(512))
     ref: Mapped[str | None] = mapped_column(String(255), index=True)
+    branch: Mapped[str | None] = mapped_column(String(255), index=True)
     cron: Mapped[str | None] = mapped_column(String(255))
     cron_timezone: Mapped[str | None] = mapped_column(String(128))
     active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -147,5 +150,21 @@ class Execution(TimestampMixin, Base):
     error_message: Mapped[str | None] = mapped_column(Text)
 
 
+class ScheduleExecution(TimestampMixin, Base):
+    __tablename__ = "schedule_executions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    schedule_id: Mapped[int] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"), nullable=False, index=True)
+    pipeline_id: Mapped[int] = mapped_column(ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
+    execution_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    duration: Mapped[float | None] = mapped_column(Float)
+    commit_sha: Mapped[str | None] = mapped_column(String(64), index=True)
+    branch: Mapped[str | None] = mapped_column(String(255), index=True)
+    pass_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    fail_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skip_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+
 Index("ix_pipelines_project_status_created", Pipeline.project_id, Pipeline.status, Pipeline.created_at)
 Index("ix_jobs_project_stage_status", Job.project_id, Job.stage, Job.status)
+Index("ix_schedule_executions_schedule_date", ScheduleExecution.schedule_id, ScheduleExecution.execution_date)

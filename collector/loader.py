@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from collector.transformer import TransformedDataset
 from collector.utils import utcnow
-from database.models import Artifact, Execution, Failure, Job, Metric, Pipeline, Project, Schedule, Stage
+from database.models import Artifact, Execution, Failure, Job, Metric, Pipeline, Project, Schedule, ScheduleExecution, Stage
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,7 @@ class PostgresLoader:
             self._upsert(Artifact, data.artifacts, ["job_id", "filename", "file_type"])
             self._upsert(Metric, data.metrics, ["project_id", "pipeline_id", "scope_key", "name"])
             self._upsert(Failure, data.failures, ["job_id"])
+            self._insert_history(ScheduleExecution, data.schedule_executions, ["pipeline_id"])
             execution.status = "success"
             execution.finished_at = utcnow()
             execution.projects_count = len(data.projects)
@@ -91,6 +92,22 @@ class PostgresLoader:
             }
             if update_columns:
                 stmt = stmt.on_conflict_do_update(index_elements=constraint_columns, set_=update_columns)
+            else:
+                stmt = stmt.on_conflict_do_nothing(index_elements=constraint_columns)
+            self.session.execute(stmt)
+
+    def _insert_history(self, model: type, rows: list[dict], constraint_columns: list[str]) -> None:
+        if not rows:
+            return
+        table_columns = {column.name for column in model.__table__.columns}
+        for row in rows:
+            clean_row = {key: value for key, value in row.items() if key in table_columns}
+            stmt = insert(model).values(clean_row)
+            if model is ScheduleExecution:
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=constraint_columns,
+                    set_={"schedule_id": stmt.excluded.schedule_id},
+                )
             else:
                 stmt = stmt.on_conflict_do_nothing(index_elements=constraint_columns)
             self.session.execute(stmt)

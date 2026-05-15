@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 
 from collector.extractor import RawDataset
+from collector.schedule_metrics import calculate_job_counts, detect_schedule_name, schedule_variables, variables_by_pipeline
 from collector.utils import normalize_status, parse_datetime, safe_float, truncate
 
 
@@ -21,12 +22,14 @@ class TransformedDataset:
     metrics: list[dict[str, Any]] = field(default_factory=list)
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     failures: list[dict[str, Any]] = field(default_factory=list)
+    schedule_executions: list[dict[str, Any]] = field(default_factory=list)
 
 
 class GitLabTransformer:
     def transform(self, raw: RawDataset) -> TransformedDataset:
         data = TransformedDataset()
         data.projects = [self._project(row) for row in raw.projects]
+        pipeline_vars = variables_by_pipeline(raw.pipeline_variables)
         data.schedules = [self._schedule(row) for row in raw.schedules]
         data.pipelines = [self._pipeline(row) for row in raw.pipelines]
         data.jobs = [self._job(row) for row in raw.jobs]
@@ -34,6 +37,7 @@ class GitLabTransformer:
         data.stages = self._stages(data.jobs)
         data.metrics = self._metrics(data.pipelines, data.jobs)
         data.failures = self._failures(data.jobs)
+        data.schedule_executions = self._schedule_executions(raw, data, pipeline_vars)
         return data
 
     def _project(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -47,11 +51,16 @@ class GitLabTransformer:
         }
 
     def _schedule(self, row: dict[str, Any]) -> dict[str, Any]:
+        values = schedule_variables(row)
+        schedule_name = values.get("SCHEDULE_NAME") or row.get("description") or f"Schedule {row['id']}"
         return {
             "id": row["id"],
+            "gitlab_schedule_id": row["id"],
+            "schedule_name": schedule_name,
             "project_id": row["project_id"],
             "description": row.get("description"),
             "ref": row.get("ref"),
+            "branch": row.get("ref"),
             "cron": row.get("cron"),
             "cron_timezone": row.get("cron_timezone"),
             "active": bool(row.get("active")),
@@ -172,3 +181,78 @@ class GitLabTransformer:
             for job in jobs
             if job.get("status") == "failed"
         ]
+
+    def _schedule_executions(
+        self,
+        raw: RawDataset,
+        data: TransformedDataset,
+        pipeline_vars: dict[int, dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        logger_rows: list[dict[str, Any]] = []
+        raw_schedules_by_gitlab_id = {int(row["id"]): row for row in raw.schedules}
+        schedule_by_pipeline = {int(row["pipeline_id"]): int(row["schedule_id"]) for row in raw.schedule_pipeline_links}
+        transformed_schedule_ids = {int(row["id"]) for row in data.schedules}
+        jobs_by_pipeline: dict[int, list[dict[str, Any]]] = {}
+        for job in data.jobs:
+            jobs_by_pipeline.setdefault(int(job["pipeline_id"]), []).append(job)
+
+        for pipeline in data.pipelines:
+            variables = pipeline_vars.get(int(pipeline["id"]), {})
+            schedule_id = schedule_by_pipeline.get(int(pipeline["id"])) or self._resolve_schedule_id(pipeline, variables, raw.schedules)
+            has_schedule_marker = pipeline.get("source") == "schedule" or "SCHEDULE_NAME" in variables or schedule_id is not None
+            if not has_schedule_marker:
+                continue
+            schedule = raw_schedules_by_gitlab_id.get(schedule_id or 0)
+            schedule_name = detect_schedule_name(pipeline, variables, schedule)
+            if schedule_id is None:
+                schedule_id = -int(pipeline["id"])
+            if schedule_id not in transformed_schedule_ids:
+                data.schedules.append(
+                    {
+                        "id": schedule_id,
+                        "gitlab_schedule_id": None,
+                        "schedule_name": schedule_name,
+                        "project_id": pipeline["project_id"],
+                        "description": schedule_name,
+                        "ref": pipeline.get("ref"),
+                        "branch": pipeline.get("ref"),
+                        "cron": None,
+                        "cron_timezone": None,
+                        "active": False,
+                        "next_run_at": None,
+                        "owner_username": None,
+                    }
+                )
+                transformed_schedule_ids.add(schedule_id)
+            counts = calculate_job_counts(jobs_by_pipeline.get(int(pipeline["id"]), []))
+            logger_rows.append(
+                {
+                    "schedule_id": schedule_id,
+                    "pipeline_id": pipeline["id"],
+                    "execution_date": pipeline.get("started_at") or pipeline.get("created_at"),
+                    "status": pipeline["status"],
+                    "duration": pipeline.get("duration"),
+                    "commit_sha": pipeline.get("sha"),
+                    "branch": pipeline.get("ref"),
+                    **counts,
+                }
+            )
+        return logger_rows
+
+    def _resolve_schedule_id(self, pipeline: dict[str, Any], variables: dict[str, str], schedules: list[dict[str, Any]]) -> int | None:
+        for key in ("CI_PIPELINE_SCHEDULE_ID", "PIPELINE_SCHEDULE_ID", "SCHEDULE_ID"):
+            if variables.get(key) and variables[key].isdigit():
+                return int(variables[key])
+        if variables.get("SCHEDULE_NAME"):
+            expected_name = variables["SCHEDULE_NAME"].strip()
+            for schedule in schedules:
+                values = schedule_variables(schedule)
+                if values.get("SCHEDULE_NAME", "").strip() == expected_name and schedule.get("ref") == pipeline.get("ref"):
+                    return int(schedule["id"])
+                if str(schedule.get("description") or "").strip() == expected_name and schedule.get("ref") == pipeline.get("ref"):
+                    return int(schedule["id"])
+        if pipeline.get("source") == "schedule":
+            same_ref = [row for row in schedules if row.get("ref") == pipeline.get("ref")]
+            if len(same_ref) == 1:
+                return int(same_ref[0]["id"])
+        return None
