@@ -8,7 +8,8 @@ from typing import Any
 import pandas as pd
 
 from collector.extractor import RawDataset
-from collector.schedule_metrics import calculate_job_counts, detect_schedule_name, schedule_variables, variables_by_pipeline
+from collector.html_report_parser import HtmlReportParser
+from collector.schedule_metrics import detect_schedule_name, schedule_variables, variables_by_pipeline
 from collector.utils import normalize_status, parse_datetime, safe_float, truncate
 
 
@@ -23,6 +24,7 @@ class TransformedDataset:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     failures: list[dict[str, Any]] = field(default_factory=list)
     schedule_executions: list[dict[str, Any]] = field(default_factory=list)
+    test_results: list[dict[str, Any]] = field(default_factory=list)
 
 
 class GitLabTransformer:
@@ -37,7 +39,7 @@ class GitLabTransformer:
         data.stages = self._stages(data.jobs)
         data.metrics = self._metrics(data.pipelines, data.jobs)
         data.failures = self._failures(data.jobs)
-        data.schedule_executions = self._schedule_executions(raw, data, pipeline_vars)
+        data.schedule_executions, data.test_results = self._schedule_executions(raw, data, pipeline_vars)
         return data
 
     def _project(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -187,20 +189,26 @@ class GitLabTransformer:
         raw: RawDataset,
         data: TransformedDataset,
         pipeline_vars: dict[int, dict[str, str]],
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         logger_rows: list[dict[str, Any]] = []
+        test_rows: list[dict[str, Any]] = []
+        parser = HtmlReportParser()
+        reports_by_pipeline = {int(row["pipeline_id"]): row for row in raw.html_reports}
         raw_schedules_by_gitlab_id = {int(row["id"]): row for row in raw.schedules}
         schedule_by_pipeline = {int(row["pipeline_id"]): int(row["schedule_id"]) for row in raw.schedule_pipeline_links}
         transformed_schedule_ids = {int(row["id"]) for row in data.schedules}
-        jobs_by_pipeline: dict[int, list[dict[str, Any]]] = {}
-        for job in data.jobs:
-            jobs_by_pipeline.setdefault(int(job["pipeline_id"]), []).append(job)
 
         for pipeline in data.pipelines:
             variables = pipeline_vars.get(int(pipeline["id"]), {})
             schedule_id = schedule_by_pipeline.get(int(pipeline["id"])) or self._resolve_schedule_id(pipeline, variables, raw.schedules)
             has_schedule_marker = pipeline.get("source") == "schedule" or "SCHEDULE_NAME" in variables or schedule_id is not None
             if not has_schedule_marker:
+                continue
+            report_row = reports_by_pipeline.get(int(pipeline["id"]))
+            if not report_row:
+                continue
+            parsed_report = parser.parse(report_row["content"])
+            if parsed_report.total_tests == 0:
                 continue
             schedule = raw_schedules_by_gitlab_id.get(schedule_id or 0)
             schedule_name = detect_schedule_name(pipeline, variables, schedule)
@@ -224,20 +232,39 @@ class GitLabTransformer:
                     }
                 )
                 transformed_schedule_ids.add(schedule_id)
-            counts = calculate_job_counts(jobs_by_pipeline.get(int(pipeline["id"]), []))
+            status = "failed" if parsed_report.failed_count > 0 else "success"
             logger_rows.append(
                 {
                     "schedule_id": schedule_id,
+                    "schedule_name": schedule_name,
                     "pipeline_id": pipeline["id"],
-                    "execution_date": pipeline.get("started_at") or pipeline.get("created_at"),
-                    "status": pipeline["status"],
-                    "duration": pipeline.get("duration"),
+                    "execution_date": parsed_report.execution_date or pipeline.get("started_at") or pipeline.get("created_at"),
+                    "status": status,
+                    "duration": parsed_report.duration or pipeline.get("duration"),
                     "commit_sha": pipeline.get("sha"),
                     "branch": pipeline.get("ref"),
-                    **counts,
+                    "pass_count": parsed_report.passed_count,
+                    "fail_count": parsed_report.failed_count,
+                    "skip_count": parsed_report.skipped_count,
+                    "passed_count": parsed_report.passed_count,
+                    "failed_count": parsed_report.failed_count,
+                    "skipped_count": parsed_report.skipped_count,
+                    "total_tests": parsed_report.total_tests,
+                    "report_hash": parsed_report.report_hash,
                 }
             )
-        return logger_rows
+            for test in parsed_report.test_results:
+                test_rows.append(
+                    {
+                        "pipeline_id": pipeline["id"],
+                        "test_name": test.test_name,
+                        "status": test.status,
+                        "failed_step": test.failed_step,
+                        "error_message": test.error_message,
+                        "duration": test.duration,
+                    }
+                )
+        return logger_rows, test_rows
 
     def _resolve_schedule_id(self, pipeline: dict[str, Any], variables: dict[str, str], schedules: list[dict[str, Any]]) -> int | None:
         for key in ("CI_PIPELINE_SCHEDULE_ID", "PIPELINE_SCHEDULE_ID", "SCHEDULE_ID"):

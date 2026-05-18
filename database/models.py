@@ -154,6 +154,7 @@ class ScheduleExecution(TimestampMixin, Base):
     __tablename__ = "schedule_executions"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     schedule_id: Mapped[int] = mapped_column(ForeignKey("schedules.id", ondelete="CASCADE"), nullable=False, index=True)
+    schedule_name: Mapped[str | None] = mapped_column(String(512), index=True)
     pipeline_id: Mapped[int] = mapped_column(ForeignKey("pipelines.id", ondelete="CASCADE"), nullable=False, unique=True, index=True)
     execution_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     status: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -163,8 +164,26 @@ class ScheduleExecution(TimestampMixin, Base):
     pass_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     fail_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     skip_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    passed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    failed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    skipped_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tests: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    report_hash: Mapped[str | None] = mapped_column(String(64), index=True)
+
+
+class TestResult(TimestampMixin, Base):
+    __tablename__ = "test_results"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    execution_id: Mapped[int] = mapped_column(ForeignKey("schedule_executions.id", ondelete="CASCADE"), nullable=False, index=True)
+    test_name: Mapped[str] = mapped_column(String(512), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    failed_step: Mapped[str | None] = mapped_column(Text)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    duration: Mapped[float | None] = mapped_column(Float)
 
 
 Index("ix_pipelines_project_status_created", Pipeline.project_id, Pipeline.status, Pipeline.created_at)
 Index("ix_jobs_project_stage_status", Job.project_id, Job.stage, Job.status)
 Index("ix_schedule_executions_schedule_date", ScheduleExecution.schedule_id, ScheduleExecution.execution_date)
+Index("ix_schedule_executions_name_date", ScheduleExecution.schedule_name, ScheduleExecution.execution_date)
+Index("ix_test_results_execution_status", TestResult.execution_id, TestResult.status)

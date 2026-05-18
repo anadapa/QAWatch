@@ -22,6 +22,7 @@ class RawDataset:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     pipeline_variables: list[dict[str, Any]] = field(default_factory=list)
     schedule_pipeline_links: list[dict[str, Any]] = field(default_factory=list)
+    html_reports: list[dict[str, Any]] = field(default_factory=list)
 
 
 class GitLabExtractor:
@@ -43,6 +44,9 @@ class GitLabExtractor:
                 jobs = self._extract_jobs(project, pipeline["id"])
                 dataset.jobs.extend(jobs)
                 dataset.artifacts.extend(self._extract_artifacts(jobs))
+                report = self._download_html_report(project, pipeline["id"], jobs)
+                if report:
+                    dataset.html_reports.append(report)
         return dataset
 
     def _extract_schedules(self, project: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -128,3 +132,27 @@ class GitLabExtractor:
                 row["pipeline_id"] = job["pipeline_id"]
                 rows.append(row)
         return rows
+
+    def _download_html_report(self, project: Any, pipeline_id: int, jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+        logger.info("Downloading html report pipeline_id=%s", pipeline_id)
+        report_path = "target/HtmlReport/index.html"
+        for job_row in jobs:
+            artifacts = job_row.get("artifacts") or []
+            if artifacts and not any("artifact" in str(item).lower() or "html" in str(item).lower() for item in artifacts):
+                continue
+            try:
+                job = project.jobs.get(job_row["id"])
+                content = job.artifact(report_path)
+                if content:
+                    logger.info("Downloaded html report pipeline_id=%s job_id=%s", pipeline_id, job_row["id"])
+                    return {
+                        "project_id": project.id,
+                        "pipeline_id": pipeline_id,
+                        "job_id": job_row["id"],
+                        "path": report_path,
+                        "content": content.decode("utf-8", errors="ignore") if isinstance(content, bytes) else str(content),
+                    }
+            except Exception as exc:  # noqa: BLE001
+                logger.info("Html report not available pipeline_id=%s job_id=%s error=%s", pipeline_id, job_row["id"], exc)
+        logger.warning("Missing html report pipeline_id=%s path=%s", pipeline_id, report_path)
+        return None

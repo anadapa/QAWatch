@@ -161,12 +161,13 @@ def schedule_history(filters: dict | None = None) -> pd.DataFrame:
             se.duration,
             se.commit_sha,
             se.branch,
-            se.pass_count,
-            se.fail_count,
-            se.skip_count,
+            se.passed_count,
+            se.failed_count,
+            se.skipped_count,
+            se.total_tests,
             CASE
-                WHEN (se.pass_count + se.fail_count + se.skip_count) = 0 THEN 0
-                ELSE ROUND((se.pass_count::numeric / (se.pass_count + se.fail_count + se.skip_count)) * 100, 2)
+                WHEN se.total_tests = 0 THEN 0
+                ELSE ROUND((se.passed_count::numeric / se.total_tests) * 100, 2)
             END AS success_rate
         FROM schedule_executions se
         JOIN schedules s ON s.id = se.schedule_id
@@ -185,7 +186,7 @@ def latest_schedule_summary(filters: dict | None = None) -> pd.DataFrame:
         f"""
         WITH ranked AS (
             SELECT
-                s.schedule_name,
+                COALESCE(se.schedule_name, s.schedule_name) AS schedule_label,
                 p.path_with_namespace,
                 se.*,
                 ROW_NUMBER() OVER (PARTITION BY se.schedule_id ORDER BY se.execution_date DESC NULLS LAST, se.id DESC) AS rn
@@ -195,12 +196,13 @@ def latest_schedule_summary(filters: dict | None = None) -> pd.DataFrame:
             {where}
         )
         SELECT
-            schedule_name,
+            schedule_label AS schedule_name,
             path_with_namespace,
             status AS ultimo_status,
-            pass_count,
-            fail_count,
-            skip_count,
+            passed_count,
+            failed_count,
+            skipped_count,
+            total_tests,
             execution_date AS ultima_ejecucion,
             duration,
             branch,
@@ -220,7 +222,7 @@ def schedule_comparisons(filters: dict | None = None) -> pd.DataFrame:
         f"""
         WITH ranked AS (
             SELECT
-                s.schedule_name,
+                COALESCE(se.schedule_name, s.schedule_name) AS schedule_label,
                 p.path_with_namespace,
                 se.*,
                 ROW_NUMBER() OVER (PARTITION BY se.schedule_id ORDER BY se.execution_date DESC NULLS LAST, se.id DESC) AS rn
@@ -231,23 +233,23 @@ def schedule_comparisons(filters: dict | None = None) -> pd.DataFrame:
         ),
         pivoted AS (
             SELECT
-                schedule_name,
+                schedule_label AS schedule_name,
                 path_with_namespace,
                 MAX(CASE WHEN rn = 1 THEN status END) AS current_status,
                 MAX(CASE WHEN rn = 2 THEN status END) AS previous_status,
-                MAX(CASE WHEN rn = 1 THEN fail_count END) AS current_fail,
-                MAX(CASE WHEN rn = 2 THEN fail_count END) AS previous_fail,
-                MAX(CASE WHEN rn = 1 THEN pass_count END) AS current_pass,
-                MAX(CASE WHEN rn = 2 THEN pass_count END) AS previous_pass,
-                MAX(CASE WHEN rn = 1 THEN skip_count END) AS current_skip,
-                MAX(CASE WHEN rn = 2 THEN skip_count END) AS previous_skip,
+                MAX(CASE WHEN rn = 1 THEN failed_count END) AS current_fail,
+                MAX(CASE WHEN rn = 2 THEN failed_count END) AS previous_fail,
+                MAX(CASE WHEN rn = 1 THEN passed_count END) AS current_pass,
+                MAX(CASE WHEN rn = 2 THEN passed_count END) AS previous_pass,
+                MAX(CASE WHEN rn = 1 THEN skipped_count END) AS current_skip,
+                MAX(CASE WHEN rn = 2 THEN skipped_count END) AS previous_skip,
                 MAX(CASE WHEN rn = 1 THEN duration END) AS current_duration,
                 MAX(CASE WHEN rn = 2 THEN duration END) AS previous_duration,
                 MAX(CASE WHEN rn = 1 THEN execution_date END) AS current_execution_date,
                 COUNT(*) AS total_executions
             FROM ranked
             WHERE rn <= 2
-            GROUP BY schedule_name, path_with_namespace
+            GROUP BY schedule_label, path_with_namespace
         )
         SELECT
             *,
@@ -259,6 +261,43 @@ def schedule_comparisons(filters: dict | None = None) -> pd.DataFrame:
             END AS fail_delta_pct
         FROM pivoted
         ORDER BY current_execution_date DESC NULLS LAST
+        """,
+        params,
+    )
+
+
+def health_smoke_history(filters: dict | None = None) -> pd.DataFrame:
+    filters = dict(filters or {})
+    selected = filters.get("schedule_names") or []
+    health_names = ["Health [Main]", "Smoke [Main]"]
+    filters["schedule_names"] = [name for name in selected if name in health_names] or health_names
+    return schedule_history(filters)
+
+
+def test_failures(filters: dict | None = None) -> pd.DataFrame:
+    where, params = _schedule_where(filters)
+    return query_df(
+        f"""
+        SELECT
+            tr.id,
+            s.schedule_name,
+            p.path_with_namespace,
+            se.pipeline_id,
+            se.execution_date,
+            se.branch,
+            tr.test_name,
+            tr.status,
+            tr.failed_step,
+            tr.error_message,
+            tr.duration
+        FROM test_results tr
+        JOIN schedule_executions se ON se.id = tr.execution_id
+        JOIN schedules s ON s.id = se.schedule_id
+        JOIN projects p ON p.id = s.project_id
+        {where}
+        {" AND " if where else " WHERE "} tr.status = 'failed'
+        ORDER BY se.execution_date DESC NULLS LAST
+        LIMIT 10000
         """,
         params,
     )

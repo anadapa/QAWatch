@@ -6,15 +6,16 @@ import logging
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from collector.transformer import TransformedDataset
 from collector.utils import utcnow
-from database.models import Artifact, Execution, Failure, Job, Metric, Pipeline, Project, Schedule, ScheduleExecution, Stage
+from database.models import Artifact, Execution, Failure, Job, Metric, Pipeline, Project, Schedule, ScheduleExecution, Stage, TestResult
 
 logger = logging.getLogger(__name__)
+FULL_HISTORY_SCHEDULES = {"health [main]", "smoke [main]"}
 
 
 @dataclass
@@ -51,7 +52,7 @@ class PostgresLoader:
             self._upsert(Artifact, data.artifacts, ["job_id", "filename", "file_type"])
             self._upsert(Metric, data.metrics, ["project_id", "pipeline_id", "scope_key", "name"])
             self._upsert(Failure, data.failures, ["job_id"])
-            self._insert_history(ScheduleExecution, data.schedule_executions, ["pipeline_id"])
+            self._persist_schedule_executions(data.schedule_executions, data.test_results)
             execution.status = "success"
             execution.finished_at = utcnow()
             execution.projects_count = len(data.projects)
@@ -104,10 +105,65 @@ class PostgresLoader:
             clean_row = {key: value for key, value in row.items() if key in table_columns}
             stmt = insert(model).values(clean_row)
             if model is ScheduleExecution:
+                update_columns = {
+                    key: getattr(stmt.excluded, key)
+                    for key in clean_row
+                    if key not in {"id", "pipeline_id", "created_at_db"}
+                }
                 stmt = stmt.on_conflict_do_update(
                     index_elements=constraint_columns,
-                    set_={"schedule_id": stmt.excluded.schedule_id},
+                    set_=update_columns,
                 )
             else:
                 stmt = stmt.on_conflict_do_nothing(index_elements=constraint_columns)
             self.session.execute(stmt)
+
+    def _persist_schedule_executions(self, executions: list[dict], test_results: list[dict]) -> None:
+        if not executions:
+            return
+        logger.info("Persisting schedule executions count=%s", len(executions))
+        self._cleanup_legacy_invalid_schedule_executions()
+        tests_by_pipeline: dict[int, list[dict]] = {}
+        for test in test_results:
+            tests_by_pipeline.setdefault(int(test["pipeline_id"]), []).append(test)
+
+        for execution in executions:
+            schedule_name = str(execution.get("schedule_name") or "")
+            keep_history = schedule_name.strip().lower() in FULL_HISTORY_SCHEDULES
+            if not keep_history:
+                existing = self.session.execute(
+                    select(ScheduleExecution).where(
+                        ScheduleExecution.schedule_name == schedule_name,
+                        ScheduleExecution.pipeline_id != execution["pipeline_id"],
+                    )
+                ).scalars()
+                for old_execution in existing:
+                    logger.info("Replacing non-historical schedule execution schedule=%s old_pipeline=%s", schedule_name, old_execution.pipeline_id)
+                    self.session.execute(delete(TestResult).where(TestResult.execution_id == old_execution.id))
+                    self.session.delete(old_execution)
+            self._insert_history(ScheduleExecution, [execution], ["pipeline_id"])
+            execution_id = self.session.scalar(select(ScheduleExecution.id).where(ScheduleExecution.pipeline_id == execution["pipeline_id"]))
+            if execution_id is None:
+                continue
+            self.session.execute(delete(TestResult).where(TestResult.execution_id == execution_id))
+            for test in tests_by_pipeline.get(int(execution["pipeline_id"]), []):
+                clean_test = {key: value for key, value in test.items() if key != "pipeline_id"}
+                clean_test["execution_id"] = execution_id
+                self.session.execute(insert(TestResult).values(clean_test))
+            logger.info("Persisted execution schedule=%s pipeline_id=%s tests=%s", schedule_name, execution["pipeline_id"], len(tests_by_pipeline.get(int(execution["pipeline_id"]), [])))
+
+    def _cleanup_legacy_invalid_schedule_executions(self) -> None:
+        invalid_ids = self.session.scalars(
+            select(ScheduleExecution.id).where(
+                or_(
+                    ScheduleExecution.schedule_name.is_(None),
+                    ScheduleExecution.schedule_name == "",
+                    ScheduleExecution.schedule_name.like("Pipeline %"),
+                )
+            )
+        ).all()
+        if not invalid_ids:
+            return
+        logger.info("Cleaning legacy invalid schedule executions count=%s", len(invalid_ids))
+        self.session.execute(delete(TestResult).where(TestResult.execution_id.in_(invalid_ids)))
+        self.session.execute(delete(ScheduleExecution).where(ScheduleExecution.id.in_(invalid_ids)))

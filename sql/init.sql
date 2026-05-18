@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS pipelines (
 CREATE TABLE IF NOT EXISTS schedule_executions (
     id BIGSERIAL PRIMARY KEY,
     schedule_id BIGINT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+    schedule_name VARCHAR(512),
     pipeline_id BIGINT NOT NULL UNIQUE REFERENCES pipelines(id) ON DELETE CASCADE,
     execution_date TIMESTAMPTZ,
     status VARCHAR(64) NOT NULL,
@@ -58,6 +59,23 @@ CREATE TABLE IF NOT EXISTS schedule_executions (
     pass_count INTEGER NOT NULL DEFAULT 0,
     fail_count INTEGER NOT NULL DEFAULT 0,
     skip_count INTEGER NOT NULL DEFAULT 0,
+    passed_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    skipped_count INTEGER NOT NULL DEFAULT 0,
+    total_tests INTEGER NOT NULL DEFAULT 0,
+    report_hash VARCHAR(64),
+    created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS test_results (
+    id BIGSERIAL PRIMARY KEY,
+    execution_id BIGINT NOT NULL REFERENCES schedule_executions(id) ON DELETE CASCADE,
+    test_name VARCHAR(512) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    failed_step TEXT,
+    error_message TEXT,
+    duration DOUBLE PRECISION,
     created_at_db TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at_db TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -158,3 +176,5 @@ CREATE INDEX IF NOT EXISTS ix_schedules_project_ref ON schedules(project_id, ref
 CREATE INDEX IF NOT EXISTS ix_failures_reason_time ON failures(failure_reason, occurred_at);
 CREATE INDEX IF NOT EXISTS ix_schedules_schedule_name ON schedules(schedule_name);
 CREATE INDEX IF NOT EXISTS ix_schedule_executions_schedule_date ON schedule_executions(schedule_id, execution_date);
+CREATE INDEX IF NOT EXISTS ix_schedule_executions_name_date ON schedule_executions(schedule_name, execution_date);
+CREATE INDEX IF NOT EXISTS ix_test_results_execution_status ON test_results(execution_id, status);

@@ -47,7 +47,7 @@ def schedule_counts_timeline(frame: pd.DataFrame) -> go.Figure:
         return empty("Evolución pass/fail/skip")
     data = frame.melt(
         id_vars=["execution_date", "schedule_name"],
-        value_vars=["pass_count", "fail_count", "skip_count"],
+        value_vars=["passed_count", "failed_count", "skipped_count"],
         var_name="metric",
         value_name="count",
     )
