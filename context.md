@@ -1,658 +1,489 @@
 # Context.md - Información para Futuras Iteraciones
 
-**Fecha de Creación:** May 18, 2026  
-**Proyecto:** GitLab Pipeline Analytics  
-**Última Actualización:** May 19, 2026
+**Proyecto:** GitLab Pipeline Analytics
+**Última actualización:** 2026-05-19
 
 ---
 
-## 🎯 Propósito de Este Documento
+## Propósito de este documento
 
-Archivo de contexto rápido para nuevos desarrolladores o futuras sesiones de trabajo.  
-Contiene estado actual, decisiones técnicas, limitaciones conocidas y puntos de entrada.
-
----
-
-## 📊 Estado Actual del Proyecto
-
-### Completitud
-
-- [x] **Collector ETL:** Funcional, modo incremental estable
-- [x] **Database Models:** Completos con relaciones, índices, constraints
-- [x] **Dashboard Streamlit:** Multi-página con filtros globales
-- [x] **Docker Compose:** Local development setup
-- [x] **Logging:** Estructurado con niveles configurables
-- [x] **Testing:** Base pytest implementada (unit + integration)
-- [x] **Metrics Extraction:** Migrado a Cucumber JSON (robusto)
-- [ ] **API REST:** No implementada (roadmap)
-- [ ] **Alertas:** No implementadas (roadmap)
-- [ ] **ML Prediction:** No implementada (roadmap)
-
-### Versiones Críticas
-
-| Componente     | Versión | Restricción               |
-|----------------|---------|---------------------------|
-| Python         | 3.12    | Requerida                 |
-| PostgreSQL     | 12+     | Compatible                |
-| Streamlit      | 1.40.2  | Última stable             |
-| SQLAlchemy     | 2.0.36  | Sintaxis moderna (2.0)    |
-| Docker Compose | -       | Cualquier versión reciente |
-| python-gitlab  | 4.13+   | Para descargar artefactos |
+Archivo de contexto rápido para nuevos developers o futuras sesiones.
+Refleja el estado **real** del codebase (módulos que existen, modelos
+declarados, decisiones aplicadas), no intenciones.
 
 ---
 
-## 🔑 Decisiones Técnicas Clave
+## Estado actual del proyecto
 
-### 1. Modelo Incremental (Collector)
+| Componente | Estado |
+|---|---|
+| Collector ETL (extract / transform / load) | Funcional, modo incremental |
+| Database models (SQLAlchemy 2.0) | Completos, con índices y unique constraints |
+| Dashboard Streamlit multipágina | Funcional |
+| Docker Compose (postgres + collector + dashboard) | Listo |
+| Logging estructurado JSON | `collector/logger.py` |
+| Tests | pytest unit + integration |
+| Parser Cucumber JSON nativo | `collector/cucumber_parser.py` (preferente) |
+| Parser HTML Extent (fallback) | `collector/html_report_parser.py` |
+| API REST | No implementada |
+| Alertas | No implementadas |
 
-**Decisión:** Usar `updated_at_gitlab` como cursor incremental
+### Versiones
 
-**Razón:** Minimizar carga de API, evitar sincronización full en cada corrida
+Tomadas literal de `project/requirements.txt`:
 
-**Implicación:**
-- La BD debe persistir `updated_at_gitlab` en tabla `executions`
-- Primera corrida usa `GITLAB_INITIAL_LOOKBACK_DAYS` para ventana
-- Cambios en GitLab posteriores a última sincronización se capturan automáticamente
+| Paquete | Versión |
+|---|---|
+| Python | 3.12 (Dockerfile `python:3.12-slim`) |
+| python-gitlab | 4.13.0 |
+| SQLAlchemy | 2.0.36 |
+| psycopg2-binary | 2.9.10 |
+| pandas | 2.2.3 |
+| streamlit | 1.40.2 |
+| plotly | 5.24.1 |
+| tenacity | 9.0.0 |
+| beautifulsoup4 | 4.12.3 |
+| lxml | 5.3.0 |
+| pytest | 8.3.3 |
+| ruff | 0.8.1 |
 
-**Limitación:** Datos eliminados en GitLab no se eliminan en BD (considerar soft-delete si es necesario)
+Ruff config (`project/pyproject.toml`): `line-length=140`, `target-version=py312`,
+`select=["E","F","I","B","UP","SIM"]`, `ignore=["E501"]`.
+
+PostgreSQL: `postgres:16-alpine` (ver `project/docker-compose.yml`).
 
 ---
 
-### 2. Upsert Pattern (Loader)
+## Estructura real del módulo `project/`
 
-**Decisión:** Usar ON CONFLICT DO UPDATE para PostgreSQL
-
-**Razón:** Evitar duplicados, mantener actualización de datos
-
-**Implicación:** Cada registro tiene `UniqueConstraint` (ej: `gitlab_schedule_id`, `path_with_namespace`)
-
-**Código típico:**
-```python
-insert_stmt = insert(Pipeline).values(...)
-insert_stmt = insert_stmt.on_conflict_do_update(
-    index_elements=['id'],
-    set_={col: col for col in Pipeline.__table__.columns}
-)
-session.execute(insert_stmt)
+```
+project/
+├── Dockerfile                  # python:3.12-slim, CMD collector.scheduler
+├── docker-compose.yml          # postgres + collector + dashboard
+├── requirements.txt
+├── pyproject.toml              # ruff
+├── README.md
+├── context.md                  # este archivo
+├── schedule.md
+├── sql/
+│   └── init.sql                # bootstrap del schema (postgres-entrypoint)
+├── logs/                       # collector.log (rotating file handler)
+├── collector/
+│   ├── __init__.py
+│   ├── config.py               # Settings dataclass + get_settings()
+│   ├── logger.py               # JsonFormatter, configure_logging()
+│   ├── utils.py                # parse_datetime, normalize_status, truncate, safe_float, utcnow
+│   ├── gitlab_client.py        # wrapper python-gitlab
+│   ├── scheduler.py            # entrypoint: run_once() / main() con loop
+│   ├── extractor.py            # GitLabExtractor → RawDataset
+│   ├── transformer.py          # GitLabTransformer → TransformedDataset
+│   ├── loader.py               # PostgresLoader (upserts ON CONFLICT)
+│   ├── schedule_metrics.py     # detect_schedule_name, schedule_variables...
+│   ├── cucumber_parser.py      # procesar_cucumber_json() — parser preferente
+│   └── html_report_parser.py   # HtmlReportParser — fallback
+├── database/
+│   ├── __init__.py
+│   ├── connection.py           # engine, session_scope(), ensure_runtime_schema()
+│   ├── models.py               # SQLAlchemy DeclarativeBase
+│   ├── seed.py
+│   └── migrations/
+│       ├── 001_initial.sql
+│       ├── 002_schedule_executions.sql
+│       └── 003_html_report_results.sql
+├── dashboard/
+│   ├── __init__.py
+│   ├── app.py                  # entrypoint Streamlit + sidebar filtros
+│   ├── pages/
+│   │   ├── overview.py
+│   │   ├── pipelines.py
+│   │   ├── jobs.py
+│   │   ├── analytics.py
+│   │   ├── failures.py
+│   │   ├── failing_tests.py
+│   │   ├── history.py
+│   │   ├── health_history.py
+│   │   ├── comparisons.py
+│   │   └── schedules.py
+│   ├── services/
+│   │   └── data_service.py     # get_filter_options, schedule_name_options, queries
+│   ├── components/kpis.py
+│   ├── charts/figures.py
+│   └── styles/theme.py
+└── tests/
+    ├── unit/
+    │   ├── test_transformer.py
+    │   ├── test_schedule_metrics.py
+    │   ├── test_schedule_transformer.py
+    │   ├── test_persistence_policy.py
+    │   ├── test_comparison_sql_contract.py
+    │   ├── test_html_report_parser.py
+    │   └── test_cucumber_parser.py
+    └── integration/
+        └── test_database_models.py
 ```
 
 ---
 
-### 3. Extracción de Métricas: Cucumber JSON (Nuevo - May 19, 2026)
+## Decisiones técnicas (estado actual del código)
 
-**Decisión:** Descargar y parsear target/cucumber-reports/cucumber.json en lugar de raspar HTML
+### 1. Modelo incremental del collector
 
-**Razón:** 
-- Formato estructurado, no depende de cambios en CSS/JS de ExtentReports
-- Clara clasificación de escenarios (passed/failed/skipped)
-- Fallback a HTML si cucumber.json no existe
+`scheduler.run_once()` toma `loader.latest_pipeline_update()` (= `MAX(Pipeline.updated_at_gitlab)`)
+como cursor. Si no hay registros, usa `utcnow() - GITLAB_INITIAL_LOOKBACK_DAYS` (default 2 días).
+`COLLECTOR_FORCE_FULL_SYNC=true` ignora el cursor y reextrae todo.
 
-**Implementación**
-- Nueva función: collector/cucumber_parser.py::procesar_cucumber_json(content: str)
-- Lógica en extractor.py: _download_cucumber_report(project, pipeline_id, jobs)
-- Transformer prefiere cucumber.json sobre HTML
+### 2. Upsert idempotente (Postgres `ON CONFLICT DO UPDATE`)
 
-**Clasificación de Escenarios:** 
-- **Passed:** todos los steps tienen status == "passed"
-- **failed:** al menos un step con status == "failed"
-- **Skipped:** tiene steps con "skipped"/"pending" y ninguno "failed"
+En `collector/loader.py::PostgresLoader._upsert(...)`. Usa
+`sqlalchemy.dialects.postgresql.insert(...).on_conflict_do_update(index_elements=[...], set_={...})`.
+Cada modelo declara la unicidad en `models.py` (`primary_key=True` o `UniqueConstraint(...)`).
 
-- **Manejo de Errores:**
-- **Si cucumber.json no existe:** registra warning, retorna ceros, continúa ETL
-- **Parser robusto:** tolera múltiples formatos JSON, retorna defaults en excepción
----
+### 3. Parser Cucumber JSON nativo (preferente)
 
-### 4. Pipeline Solo para Scheduled (Nuevo - May 19, 2026)
+**Archivo:** `collector/cucumber_parser.py` — función `procesar_cucumber_json(content)`.
 
-**Decisión:** Solo descargar artefactos para pipelines asociados con schedules
+Reglas BDD step-level implementadas:
 
-**Razón:** 
-- Pipelines por push no generan reportes (evita 404s)
-- Reduce llamadas innecesarias a API
-- Enfoque en pipelines de testing automated
+- Solo se cuentan elementos con `type == "scenario"`. `background` se ignora.
+- Un escenario es **failed** si ≥1 step tiene `result.status == "failed"`.
+- Un escenario es **skipped** si no hay `failed` y ≥1 step está en
+  `{"skipped","pending","undefined"}`.
+- Un escenario es **passed** sólo si TODOS los steps tienen `status == "passed"`.
+- Escenarios sin steps → tratados como `skipped` (no se ejecutó nada, no puede ser passed).
 
-**Implementación:** 
-- Extractor crea pipeline_ids_with_schedule set desde schedule_pipeline_links
-- Solo intenta descargar reports (HTML/cucumber.json) para estos pipeline_ids
-- Logging: debug cuando se salta pipeline sin schedule
+**Output principal:** `ParsedCucumberReport.counts == {"pass": X, "fail": Y, "skip": Z, "total": W}`.
 
-- **Código:**
-  pipeline_ids_with_schedule = {link["pipeline_id"] for link in links}
-  if pipeline["id"] in pipeline_ids_with_schedule:
-  report = self._download_cucumber_report(...)  # o HTML fallback
----
-### 5. Streamlit para Dashboard
+**Tolerancia a errores:** payload vacío, JSON malformado, wrapper `{"features":[...]}` o
+`{"data":[...]}`, falta de `elements`/`steps`/`result` — todos retornan ceros y log warning,
+nunca levantan excepción (el ETL sigue corriendo).
 
-**Decisión:** Streamlit over Flask/FastAPI
+### 4. Descarga de artefactos sólo para pipelines con schedule
 
-**Razón:** Prototipado rápido, menos boilerplate, ideal para analytics
+En `collector/extractor.py::GitLabExtractor.extract()`:
 
-**Implicación:**
-- No escalable a cientos de usuarios concurrentes
-- Recargas full en cada interacción (cacheado con @st.cache_data)
-- Ideal para equipos internos de 5-20 usuarios
+- Antes de iterar pipelines, arma `pipeline_ids_with_schedule` a partir de
+  `schedule_pipeline_links`.
+- Para cada pipeline, si `pipeline_id` no está en ese set y `source != "schedule"`,
+  saltea las descargas de reportes (log debug).
+- Si está, intenta primero `_download_cucumber_report()` con paths candidatos
+  (`target/cucumber-reports/cucumber.json`, `target/cucumber.json`,
+  `target/cucumber-report/cucumber.json`).
+- Si no hay cucumber.json, cae a `_download_html_report()` con
+  `target/HtmlReport/index.html`.
 
-Alternativa futura: Migrar a Dash/Plotly o FastAPI + React si se necesita escala
----
+Esto evita 404s en pipelines de push/MR que no producen reportes.
 
-### 6. SQLAlchemy ORM (vs Raw SQL)
+### 5. Preferencia cucumber > html en el transformer
 
-**Decisión:** Modelos declarativos SQLAlchemy
+`collector/transformer.py::_schedule_executions` consulta primero
+`raw.cucumber_reports` y, si no hay match para el `pipeline_id`, cae a
+`raw.html_reports`. Las dos ramas emiten métricas en el mismo shape
+(`pass/fail/skip/total/execution_date/duration/report_hash/tests`) vía
+`_metrics_from_cucumber` y `_metrics_from_html`.
 
-**Razón:** Type safety, abstracción DB, relaciones automáticas
+### 6. Streamlit como UI
 
-**Implicación:**
-- Queries complejas pueden ser verbosas
-- Migrations manuales en database/migrations/
-- No se usa Alembic (out of scope)
----
-## 🏗️ Decisiones de Arquitectura
+Multipágina por convención de `dashboard/pages/`. Filtros globales en `app.py`
+guardados en `st.session_state` (`projects_filter`, `branches_filter`,
+`statuses_filter`, `schedule_names_filter`, `date_from`, `date_to`). Las páginas
+leen esos filtros y queryean vía `dashboard/services/data_service.py`.
 
-### Separación de Concerns
+### 7. SQLAlchemy 2.0 declarativo
 
-```
-collector/     → Extracción + Transformación (ETL puro)
-database/      → Modelos + Persistencia
-dashboard/     → Presentación + Filtros
-tests/         → Validación
-```
+`database/models.py` define `Base(DeclarativeBase)` y usa la sintaxis moderna
+`Mapped[...]` + `mapped_column(...)`. Migrations manuales en
+`database/migrations/NNN_*.sql`; **no se usa Alembic**.
 
-**Ventaja:** Cada capa puede evolucionarse independientemente
+### 8. `ensure_runtime_schema()` — patches idempotentes
+
+`database/connection.py::ensure_runtime_schema()` corre tras `create_all` y
+ejecuta `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...` + `CREATE INDEX IF NOT EXISTS`
+para evolucionar el schema en bases viejas sin Alembic. Solo cubre
+`schedules` y `schedule_executions`.
 
 ---
 
-### Configuración Centralizada (config.py)
+## Modelo de datos real (`database/models.py`)
 
-**Decisión:** Todas las env vars en un `@dataclass` congelado
+Tablas declaradas en SQLAlchemy (`Base.metadata`):
 
-**Razón:** Single source of truth, validación en inicialización
+| Tabla | Notas relevantes |
+|---|---|
+| `projects` | PK `id` (BigInteger), `path_with_namespace` unique |
+| `schedules` | PK `id`, `gitlab_schedule_id` unique, `schedule_name`, `branch`, `cron` |
+| `pipelines` | PK `id`, FK `project_id`, `status`, `duration`, `coverage`, `updated_at_gitlab` (cursor) |
+| `jobs` | PK `id`, FK `pipeline_id`, `stage`, `status`, `trace_summary`, `failure_reason` |
+| `stages` | UniqueConstraint `(project_id, pipeline_id, name)` |
+| `metrics` | UniqueConstraint `(project_id, pipeline_id, scope_key, name)` |
+| `artifacts` | UniqueConstraint `(job_id, filename, file_type)` |
+| `failures` | `job_id` unique, `failure_reason`, `log_summary` |
+| `executions` | Registro por corrida del ETL (started/finished/status/error_message) |
+| `schedule_executions` | Pipeline ejecutado para un schedule. Counts: `pass_count`, `fail_count`, `skip_count` **y** alias legacy `passed_count`, `failed_count`, `skipped_count`, `total_tests`, `report_hash` |
+| `test_results` | FK `execution_id` → `schedule_executions.id`. Un row por escenario |
 
-**Patrón:**
-```python
-from collector.config import get_settings
-settings = get_settings()  # Singleton cacheado
-db_url = settings.database_url
-```
+> ⚠️ **Importante:** la tabla `pipelines` **NO** tiene columnas `tests_pass`,
+> `tests_fail`, `tests_skip`, `estado_global`, `url_reporte_estatico`. Las
+> métricas por escenario viven en `schedule_executions` y `test_results`. Si en
+> el futuro se decide replicar agregados a `pipelines`, hay que agregar la
+> migración + actualizar `models.py` + `loader.py`.
 
----
+Índices compuestos definidos al final de `models.py`:
 
-### Scheduler Daemon
-
-**Decisión:** `tenacity` para retries + `schedule` library para polling
-
-**Razón:** Simplicidad, no requiere Celery/RabbitMQ
-
-**Implicación:** Single-process, no distribuido. Si se necesita multi-worker, considerar Celery.
-
----
-
-## ⚠️ Limitaciones Conocidas
-
-### 1. GitLab API Rate Limiting
-
-**Problema:** 300 requests/min por token
-
-**Impacto:** Con muchos proyectos, puede no alcanzar todos en una corrida
-
-**Solución Actual:**
-```python
-GITLAB_MAX_PIPELINES_PER_PROJECT=100  # Limitar pipelines por proyecto
-COLLECTOR_INTERVAL_SECONDS=300        # Esperar 5 min entre corridas
-```
-
-**Solución Futura:** 
-- Usar GraphQL API (menos requests)
-- Webhooks para notificaciones push (no polling)
+- `ix_pipelines_project_status_created`
+- `ix_jobs_project_stage_status`
+- `ix_schedule_executions_schedule_date`
+- `ix_schedule_executions_name_date`
+- `ix_test_results_execution_status`
 
 ---
 
-### 2. Dashboard Streamlit - Rendimiento
+## Variables de entorno
 
-**Problema:** Recargas full del script en cada interacción
+Definidas en `collector/config.py::Settings`. Valores con default:
 
-**Impacto:** Queries grandes (>100K registros) pueden ser lentas
+| Variable | Default | Notas |
+|---|---|---|
+| `POSTGRES_HOST` | `postgres` | Hostname del servicio en docker-compose |
+| `POSTGRES_PORT` | `5432` | |
+| `POSTGRES_DB` | `gitlab_analytics` | |
+| `POSTGRES_USER` | `gitlab` | |
+| `POSTGRES_PASSWORD` | `gitlab` | |
+| `GITLAB_URL` | `https://gitlab.com` | Cambiar a la URL self-hosted si aplica |
+| `GITLAB_TOKEN` | `""` | **Requerido** — token con `read_api` |
+| `GITLAB_PROJECT_IDS` | `""` | CSV de IDs o paths |
+| `GITLAB_GROUP_IDS` | `""` | CSV de IDs de grupos |
+| `COLLECTOR_INTERVAL_SECONDS` | `300` | Polling del scheduler |
+| `COLLECTOR_FORCE_FULL_SYNC` | `false` | Ignora cursor incremental |
+| `COLLECTOR_RUN_MODE` | `loop` | `once` para corrida única |
+| `REQUEST_TIMEOUT_SECONDS` | `30` | |
+| `GITLAB_PER_PAGE` | `100` | |
+| `GITLAB_INITIAL_LOOKBACK_DAYS` | `2` | Para primera corrida sin cursor |
+| `GITLAB_MAX_PIPELINES_PER_PROJECT` | `100` | |
+| `LOG_LEVEL` | `INFO` | |
+| `LOG_FILE` | `logs/collector.log` | RotatingFileHandler 10 MB × 5 |
+| `STREAMLIT_PORT` | `8501` | Solo usado por docker-compose |
 
-**Solución Actual:** `@st.cache_data` + agregaciones en BD
-
-**Solución Futura:** 
-- Migrar a Dash/Plotly
-- Pre-agregar datos en tabla de mart
-- Implementar paginación front-end
-
----
-
-### 3. Historización
-
-**Problema:** Datos eliminados en GitLab permanecen en BD
-
-**Impacto:** BD crece indefinidamente, consultas lentas después de años
-
-**Solución Actual:** Ninguna (arquitectura de sólo inserción/actualización)
-
-**Solución Futura:**
-```sql
-ALTER TABLE pipelines ADD COLUMN deleted_at TIMESTAMP NULL;
--- Soft deletes en lugar de hard deletes
-```
-
----
-
-### 4. Escalabilidad Horizontal
-
-**Problema:** Collector es un solo pod/proceso
-
-**Impacto:** No se puede paralelizar por proyecto
-
-**Solución Actual:** Aceptable para <100 proyectos
-
-**Solución Futura:** Celery con múltiples workers por proyecto
-
----
-### Artefactos de Pipelines (Nuevo - May 19, 2026)
-
-**Problema:** Cucumber JSON y HTML pueden no estar generados para todos los pipelines
-
-**Impacto:** Pipelines sin reportes quedan con métricas en 0
-
-**Solución Actual:** 
-- Validación en transformer: si no hay report, skip pipeline
-- Logging warning cuando falta artefacto
-- Fallback a HTML si cucumber.json no existe
-
-**Solución Futura:**
-- Reintentar descarga en siguiente corrida incremental
-- Alertas si tasa de missing reports > threshold
+El scheduler salta la corrida y registra `Execution(status="skipped", ...)`
+si falta `GITLAB_TOKEN` o si no hay `GITLAB_PROJECT_IDS`/`GITLAB_GROUP_IDS`.
 
 ---
 
-## 🚨 Gotchas Comunes
+## Limitaciones conocidas
 
-### 1. Conexión PostgreSQL
+### 1. Rate limit de GitLab
 
-**Error:** `could not translate host name "postgres" to address`
+300 req/min por token. `GITLAB_MAX_PIPELINES_PER_PROJECT=100` y
+`COLLECTOR_INTERVAL_SECONDS=300` mitigan; con muchos proyectos puede no alcanzar
+en una corrida. Mitigación futura: GraphQL o webhooks.
 
-**Causa:** DNS no resuelve `postgres` (fuera del Docker network)
+### 2. Streamlit recarga full
 
-**Solución:** 
+`@st.cache_data` en `data_service` ayuda pero queries >100k filas se sienten.
+Mitigación pendiente: pre-agregados en `metrics` o paginación front-end.
+
+### 3. No hay soft-delete
+
+Datos eliminados en GitLab permanecen en la BD. Crecimiento monotónico.
+
+### 4. Collector single-process
+
+No paralelo entre proyectos. Aceptable para <100 proyectos.
+
+### 5. Falta de cucumber.json upstream
+
+Si un job no fue configurado con `--plugin json:target/cucumber-reports/cucumber.json`,
+el parser cae al HTML automáticamente. Para `miescuelatesting`, esto se agregó en
+`pom.xml` (propiedad `cucumber.json.report`) y el path se archivó en
+`.gitlab-ci.yml` (job `Test`, `artifacts.paths`).
+
+---
+
+## Gotchas comunes
+
+### Conexión PostgreSQL
+
+`could not translate host name "postgres"`: estás corriendo fuera del Docker
+network. Usa `localhost` desde el host; `postgres` solo resuelve dentro de
+compose.
+
+### GITLAB_TOKEN sin permisos
+
+`401 Unauthorized`: el token necesita scopes `api`, `read_api`, `read_repository`.
+
+### `.env` no cargado
+
+`docker compose` levanta `env_file: .env` en los servicios `collector` y
+`dashboard`. Si modificás `.env` hay que `docker compose down && up --build`.
+
+### Cucumber.json missing
+
+Warning `No cucumber.json found for pipeline_id=XXXX`: el job no emitió el
+artefacto. El extractor cae al HTML automáticamente. Para que el JSON exista
+hay que tener el `--plugin json:target/cucumber-reports/cucumber.json` en las
+opciones de Cucumber del runner (en este repo, en `pom.xml`).
+
+---
+
+## Cómo ejecutar
+
+### Local (Docker)
+
 ```bash
-# Dentro de Docker: postgres (hostname del servicio)
-# Desde host local: localhost o 127.0.0.1
+cd project
+cp .env.example .env    # editar GITLAB_TOKEN, IDs, password
+docker compose up --build
+# dashboard: http://localhost:8501
+# postgres : localhost:5432 (gitlab / gitlab / gitlab_analytics)
 ```
 
----
+### Corrida única del collector
 
-### 2. GITLAB_TOKEN con Permisos Insuficientes
-
-**Error:** `Unauthorized (401)`
-
-**Causa:** Token sin permisos `read_api`
-
-**Solución:** Generar nuevo token en GitLab con scopes: `api`, `read_api`, `read_repository`
-
----
-
-### 3. ENV Variables No Cargadas
-
-**Error:** `GITLAB_TOKEN is required`
-
-**Causa:** `.env` no en raíz del proyecto o not loaded
-
-**Solución:**
 ```bash
-# Verificar que existe
-ls -la .env
+COLLECTOR_RUN_MODE=once docker compose run --rm collector
+```
 
-# Recargar si cambió
-docker compose down && docker compose up --build
+### Tests
+
+```bash
+docker compose exec collector pytest -v
+# o en host con venv activado:
+pip install -r requirements.txt
+pytest tests/unit -v
+```
+
+### Lint
+
+```bash
+ruff check .
+```
+
+### Consultas útiles directas
+
+```bash
+docker compose exec postgres psql -U gitlab -d gitlab_analytics
+```
+
+```sql
+-- Última corrida del ETL
+SELECT status, started_at, finished_at, pipelines_count, jobs_count
+FROM executions ORDER BY started_at DESC LIMIT 5;
+
+-- Métricas Cucumber por schedule (más recientes)
+SELECT schedule_name, execution_date, pass_count, fail_count, skip_count, total_tests
+FROM schedule_executions
+ORDER BY execution_date DESC NULLS LAST LIMIT 10;
+
+-- Tests fallidos del último mes
+SELECT tr.test_name, tr.failed_step, tr.error_message, se.execution_date
+FROM test_results tr
+JOIN schedule_executions se ON se.id = tr.execution_id
+WHERE tr.status = 'failed' AND se.execution_date > now() - interval '30 days'
+ORDER BY se.execution_date DESC;
 ```
 
 ---
 
-### 4. Índices No Creados
+## Convenciones de código
 
-**Error:** Queries lentas después de millones de registros
+### Estilo
 
-**Causa:** `init.sql` no ejecutado o índices olvidados
-
-**Solución:**
-```sql
-CREATE INDEX idx_pipelines_created_at ON pipelines(created_at);
-CREATE INDEX idx_jobs_status ON jobs(status);
--- Consultar EXPLAIN PLAN para queries lentas
-```
-
----
-### 5. Cucumber JSON Missing (Nuevo - May 19, 2026)
-
-**Error:** Warning: No cucumber.json found for pipeline_id=XXXX
-
-**Causa:** Pipeline sin artefactos o job que no generó cucumber.json
-
-**Solución:**
-- Verificar que job ejecuta pytest con --cucumber-json flag
-- Revisar logs del pipeline en GitLab
-- Pipeline se procesa pero con métricas en 0 (no está crítico)
-
-## 📝 Nuevas Columnas en Pipeline (May 19, 2026)
-**Campos Agregados a Tabla Pipeline**
-```sql
-ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_pass INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_fail INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_skip INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS estado_global VARCHAR(32);
-ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS url_reporte_estatico VARCHAR(1024);
-```
-**Definición en SQLAlchemy**
-```python
-# database/models.py
-from sqlalchemy.orm import Mapped, mapped_column
-from sqlalchemy import Integer, String
-
-class Pipeline(Base):
-    __tablename__ = "pipelines"
-    
-    tests_pass: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    tests_fail: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    tests_skip: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    estado_global: Mapped[str | None] = mapped_column(String(32))
-    url_reporte_estatico: Mapped[str | None] = mapped_column(String(1024))
-```
-**Semántica**
-- tests_pass: Count de escenarios con todos los steps "passed"
-- tests_fail: Count de escenarios con al menos un step "failed"
-- tests_skip: Count de escenarios con steps "skipped"/"pending" y sin "failed"
-- estado_global: "success", "failed", "skipped", o "unknown"
-- url_reporte_estatico: URL al artefacto HTML (ExtentReports) para visualización
-
-## 📝 Convenciones de Código
-
-### Python
-
-```python
-# Imports: stdlib, third-party, local
-from __future__ import annotations
-import os
-from dataclasses import dataclass
-from datetime import datetime
-
-import streamlit as st
-from sqlalchemy import DateTime
-
-from database.models import Project
-```
+- `from __future__ import annotations` al tope de cada módulo.
+- Type hints (PEP 484). `Mapped[...]` / `mapped_column(...)` para SQLAlchemy 2.0.
+- `dataclass(frozen=True)` para configuración inmutable (`Settings`).
+- Logging via `logger = logging.getLogger(__name__)`. Formato JSON estructurado.
+- `noqa: BLE001` permitido en bloques que tragan excepciones explícitamente
+  (descargas de artefactos, parseos defensivos).
 
 ### Naming
 
-- **Functions:** `snake_case` (extract_pipelines)
-- **Classes:** `PascalCase` (GitlabClient, PipelineExtractor)
-- **Constants:** `UPPER_SNAKE_CASE` (DEFAULT_TIMEOUT)
-- **Private:** `_leading_underscore` (_parse_error)
+- Funciones / variables: `snake_case`
+- Clases: `PascalCase`
+- Privadas: `_leading_underscore`
+- Constantes: `UPPER_SNAKE_CASE`
 
-### Docstrings
+### Imports
 
-```python
-def extract_pipelines(project_ids: list[str]) -> list[dict]:
-    """Extract pipelines from GitLab for given project IDs.
-    
-    Args:
-        project_ids: List of GitLab project IDs or paths.
-        
-    Returns:
-        List of pipeline dictionaries with metadata.
-        
-    Raises:
-        GitlabError: If API call fails.
-    """
-    pass
-```
-
-### Type Hints
-
-Siempre usar type hints (PEP 484).
-
-```python
-def load_data(session: Session, records: list[dict]) -> int:
-    """Return count of inserted records."""
-    return len(records)
-```
+Orden: stdlib → third-party → local (`collector.`, `database.`, `dashboard.`).
+Ruff `I` aplica el orden automáticamente.
 
 ---
 
-## 🔍 Puntos de Entrada Clave
+## Puntos de entrada para tareas comunes
 
-### Para Agregar Nueva Página al Dashboard
+### Agregar página al dashboard
 
-1. Crear archivo en `dashboard/pages/my_page.py`
-2. Importar al inicio: `import streamlit as st`
-3. Usar filtros globales de `st.session_state`
-4. Importar queries de `dashboard.services.data_service`
-5. Streamlit auto-detecta página (aparece en sidebar)
+1. Crear `dashboard/pages/mi_pagina.py`.
+2. Importar `streamlit as st` y `from dashboard.services.data_service import ...`.
+3. Leer filtros globales desde `st.session_state.get("...")`.
+4. Streamlit la detecta automáticamente.
 
-**Ejemplo:**
-```python
-# dashboard/pages/my_page.py
-import streamlit as st
-from dashboard.services.data_service import get_pipelines
+### Agregar tabla a la BD
 
-st.title("Mi Nueva Página")
-pipelines = get_pipelines(
-    project_filter=st.session_state.get("projects_filter", [])
-)
-st.dataframe(pipelines)
-```
+1. Definir modelo en `database/models.py` (PK, FKs, unique constraints, índices).
+2. Crear `database/migrations/00X_descripcion.sql` con `CREATE TABLE IF NOT EXISTS`.
+3. Si querés que se cree en bases ya existentes sin correr migrations a mano,
+   agregar el statement a `database/connection.py::ensure_runtime_schema()`.
+4. Actualizar `loader.py` con un `_upsert(MiModelo, data.mis_rows, ["id"])`.
 
----
+### Agregar campo a `Pipeline`
 
-### Para Agregar Métrica DORA
+Si en el futuro se quiere replicar `tests_pass/tests_fail/tests_skip/estado_global`
+a la tabla `pipelines`:
 
-1. Extender `collector/schedule_metrics.py`
-2. Implementar función `calculate_xxx_time(session: Session) -> float`
-3. Guardar en tabla `metrics` con timestamp
-4. Renderizar en `dashboard/pages/analytics.py`
+1. `database/models.py::Pipeline`: agregar `Mapped[int] = mapped_column(...)`.
+2. Migración SQL con `ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS ...`.
+3. `ensure_runtime_schema()`: replicar el ALTER.
+4. `transformer.py::_pipeline()`: poblar los campos desde el report parseado
+   (requiere que el transformer reciba acceso a `cucumber_reports`/`html_reports`,
+   hoy sólo los usa `_schedule_executions`).
+5. `loader.py`: el `_upsert(Pipeline, ...)` ya copia todas las columnas;
+   verificar el `set_` del `on_conflict_do_update`.
 
----
+### Agregar métrica DORA
 
-### Para Agregar Tabla a BD
-
-1. Definir modelo en `database/models.py`
-2. Crear migración en `database/migrations/NNN_description.sql`
-3. Ejecutar migración: `docker compose exec postgres psql -U $POSTGRES_USER -d $POSTGRES_DB < migration.sql`
-4. Actualizar `database/seed.py` si requiere datos iniciales
+1. Función en `collector/schedule_metrics.py` con firma
+   `calculate_xxx(session: Session) -> float`.
+2. Persistir en `metrics` (scope_key + name) o tabla nueva.
+3. Renderizar en `dashboard/pages/analytics.py`.
 
 ---
 
-## 🐛 Debugging
+## CI/CD (repo padre `miescuelatesting`)
 
-### Logs
+El ETL **no corre en GitLab CI**; corre como daemon (`collector.scheduler` en
+`docker compose`). Lo que sí corre en GitLab CI del repo padre es la suite
+Java/Cucumber que produce los artefactos que este ETL consume.
 
-```bash
-# Ver logs del collector
-docker compose logs collector -f
+Job `Test` de `.gitlab-ci.yml` (raíz del repo):
 
-# Logs en archivo
-tail -f logs/collector.log
-
-# Con grep
-grep ERROR logs/collector.log
-```
-
-### PostgreSQL Direct
-
-```bash
-# Conectar a BD
-docker compose exec postgres psql -U gitlab -d gitlab_analytics
-
-# Queries útiles
-SELECT COUNT(*) FROM pipelines;
-SELECT MAX(updated_at_gitlab) FROM pipelines;
-SELECT * FROM executions ORDER BY created_at_db DESC LIMIT 5;
-```
-
-### Debugger Python
-
-```python
-import pdb
-pdb.set_trace()  # Punto de ruptura
-
-# O usar VS Code debugger con launch config
-```
+- Ejecuta `mvn clean test -Dcucumber.tags=$TAG`.
+- Archiva `target/`, `target/HtmlReport/index.html` y
+  `target/cucumber-reports/cucumber.json`.
+- El `cucumber.json` se genera porque `pom.xml` agrega
+  `--plugin json:target/cucumber-reports/cucumber.json` a
+  `crowdar.cucumber.option` (propiedad `cucumber.json.report`).
 
 ---
 
-## 📦 Versionado de Dependencias
+## Recursos útiles
 
-### Actualizar Dependencias
-
-```bash
-# En requirements.txt, usar version constraints
-python-gitlab>=4.13.0,<5.0.0  # Major version pinned
-SQLAlchemy>=2.0.36,<2.1.0     # Minor version pinned (breaking changes posibles)
-streamlit>=1.40.2              # Puede flotar, menos crítico para API
-
-# Verificar compatibilidad después de upgrade
-pytest
-
-# Commit si tests pasan
-git add requirements.txt
-git commit -m "chore: upgrade python-gitlab to 4.14.0"
-```
+| Recurso | Link |
+|---|---|
+| GitLab API | https://docs.gitlab.com/ee/api/ |
+| Cucumber JSON spec | https://github.com/cucumber/cucumber-json-schema |
+| SQLAlchemy 2.0 | https://docs.sqlalchemy.org/en/20/ |
+| Streamlit | https://docs.streamlit.io/ |
+| Plotly | https://plotly.com/python/ |
+| python-gitlab | https://python-gitlab.readthedocs.io/ |
 
 ---
 
-## 🎓 Recursos Útiles
+## Próximas prioridades sugeridas
 
-| Recurso                    | Link/Ubicación             |
-|----------------------------|----------------------------|
-| GitLab API Docs            | https://docs.gitlab.com/ee/api/ |
-| SQLAlchemy Docs            | https://docs.sqlalchemy.org/   |
-| Streamlit Docs             | https://docs.streamlit.io/     |
-| Plotly Docs                | https://plotly.com/python/     |
-| python-gitlab Docs         | https://python-gitlab.readthedocs.io/ |
-| Proyecto README            | [README.md](./README.md)       |
-| Documentación Completa     | [schedule.md](./schedule.md)   |
-
----
-
-## 🚀 Quick Start para Nuevo Developer
-
-1. **Clonar + Setup Env:**
-   ```bash
-   git clone <repo>
-   cd project
-   cp .env.example .env
-   # Editar .env con GitLab token y config
-   ```
-
-2. **Iniciar Servicios:**
-   ```bash
-   docker compose up --build
-   ```
-
-3. **Verificar Estado:**
-   ```bash
-   # Dashboard: http://localhost:8501
-   # PostgreSQL: localhost:5432 (dentro Docker o via tunnel)
-   ```
-
-4. **Una Corrida de Collector:**
-   ```bash
-   COLLECTOR_RUN_MODE=once docker compose run --rm collector
-   ```
-
-5. **Ver Logs:**
-   ```bash
-   docker compose logs collector -f
-   ```
-
-6. **Ejecutar Tests:**
-   ```bash
-   docker compose exec collector pytest -v
-   ```
-
----
-
-## ✅ Checklist Antes de Deployar
-
-- [ ] Todos los tests pasan (`pytest`)
-- [ ] Linter limpio (`ruff check`)
-- [ ] `.env` con credenciales correctas (no commitear)
-- [ ] PostgreSQL accesible desde target environment
-- [ ] GitLab token válido y con permisos
-- [ ] Volúmenes Docker con permisos de escritura
-- [ ] Puertos 8501 (Streamlit) y 5432 (PostgreSQL) disponibles
-- [ ] Revisar logs de primer collector run
-- [ ] Dashboard carga sin errores
-- [ ] Database no corruptida (verify schema)
-
----
-
-## 📞 Preguntas Frecuentes
-
-**P: ¿Cómo agrego un nuevo proyecto a la recopilación?**  
-R: Actualizar `GITLAB_PROJECT_IDS` o `GITLAB_GROUP_IDS` en `.env`, reiniciar collector. Próxima corrida incluirá ese proyecto.
-
-**P: ¿Se pueden eliminar datos viejos?**  
-R: Sí, con `DELETE FROM pipelines WHERE created_at < '2024-01-01'`. Pero actualmente no hay archiving automático.
-
-**P: ¿Cómo acelero el dashboard?**  
-R: 1) Usar filtros para reducir datos. 2) Pre-agregar en tabla `metrics`. 3) Implementar pagination front-end.
-
-**P: ¿Puedo usar SQLite en lugar de PostgreSQL?**  
-R: No recomendado, falta support para `ON CONFLICT DO UPDATE`. Usar PostgreSQL 12+.
-
-**P: ¿Cómo monitoreo la salud del collector?**  
-R: Revisar tabla `executions` (última corrida), logs de error, y alertas si `timestamp` > 2 * `COLLECTOR_INTERVAL_SECONDS`.
-
----
-
-## 🔄 Ciclo de Desarrollo Típico
-
-```
-1. Crear feature branch
-2. Implementar cambios en collector/, database/, o dashboard/
-3. Actualizar tests (tests/unit/ o tests/integration/)
-4. Ejecutar: pytest, ruff check
-5. Prueba manual en Docker Compose
-6. Commit y PR
-7. Deploy a staging/prod
-```
-
----
-
-## 📋 Próximas Prioridades (Sugeridas)
-
-1. **Agregar alertas Slack:** Notificar cuando `success_rate < 80%`
-2. **Implementar API REST:** Queries programáticas (GraphQL opcional)
-3. **Optimizar dashboard:** Paginación, caching más agresivo
-4. **Histórico:** Soft deletes + archiving de datos viejos
-5. **Testing:** Aumentar cobertura a 80%+
-
----
-
-**Documento generado:** May 18, 2026  
-**Para dudas o actualizaciones:** Consultar schedule.md o README.md  
-**Estado:** Producción-ready
-
-## 🔄 Cambios Recientes (May 19, 2026)
-**Extractor y Transformer - Metricas de Cucumber**
-- ✅ Nuevo archivo: collector/cucumber_parser.py con procesar_cucumber_json()
-- ✅ Filtrado de pipelines en extractor: solo scheduled pipelines descargan artefactos
-- ✅ Nueva función extractor._download_cucumber_report() para descargar cucumber.json
-- ✅ Actualización en transformer para preferir cucumber.json sobre HTML
-- ✅ Nuevas columnas en Pipeline: tests_pass, tests_fail, tests_skip, estado_global, url_reporte_estatico
-- ✅ Schema migration statements en database/connection.py::ensure_runtime_schema()
-
-**Cómo Validar Cambios**
-# 1. Ejecutar collector en modo once
-COLLECTOR_RUN_MODE=once docker compose run --rm collector
-
-# 2. Revisar logs para:
-#    - "Found X pipelines with schedule for project_id=YYY"
-#    - "Skipping html report download for pipeline_id=ZZZ (no schedule associated)"
-#    - "Downloaded cucumber.json pipeline_id=AAA job_id=BBB"
-#    - "Warning: No cucumber.json found for pipeline_id=CCC" (si aplica)
-
-# 3. Verificar DB con:
-docker compose exec postgres psql -U gitlab -d gitlab_analytics
-SELECT tests_pass, tests_fail, tests_skip, estado_global, created_at_db FROM pipelines ORDER BY created_at_db DESC LIMIT 5;
-
+1. Persistir agregados de cucumber en `pipelines` (columnas `tests_pass`,
+   `tests_fail`, `tests_skip`, `estado_global`) — hoy solo viven en
+   `schedule_executions`.
+2. Alertas Slack/Teams cuando `fail_count > 0` en schedules `health`/`smoke`.
+3. Soft-delete o archiving por edad.
+4. Cobertura de tests > 80% (hoy hay unit coverage parcial, integration mínima).
+5. Endpoints REST si se necesita consumo programático fuera del dashboard.
