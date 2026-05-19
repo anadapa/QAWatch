@@ -23,6 +23,7 @@ class RawDataset:
     pipeline_variables: list[dict[str, Any]] = field(default_factory=list)
     schedule_pipeline_links: list[dict[str, Any]] = field(default_factory=list)
     html_reports: list[dict[str, Any]] = field(default_factory=list)
+    cucumber_reports: list[dict[str, Any]] = field(default_factory=list)
 
 
 class GitLabExtractor:
@@ -37,6 +38,12 @@ class GitLabExtractor:
             schedules, links = self._extract_schedules(project)
             dataset.schedules.extend(schedules)
             dataset.schedule_pipeline_links.extend(links)
+            pipeline_ids_with_schedule = {int(link["pipeline_id"]) for link in links}
+            logger.info(
+                "Found %s pipelines with schedule for project_id=%s",
+                len(pipeline_ids_with_schedule),
+                project.id,
+            )
             pipelines = self._extract_pipelines(project, updated_after)
             dataset.pipelines.extend(pipelines)
             for pipeline in pipelines:
@@ -44,6 +51,16 @@ class GitLabExtractor:
                 jobs = self._extract_jobs(project, pipeline["id"])
                 dataset.jobs.extend(jobs)
                 dataset.artifacts.extend(self._extract_artifacts(jobs))
+                if int(pipeline["id"]) not in pipeline_ids_with_schedule and pipeline.get("source") != "schedule":
+                    logger.debug(
+                        "Skipping report download for pipeline_id=%s (no schedule associated)",
+                        pipeline["id"],
+                    )
+                    continue
+                cucumber = self._download_cucumber_report(project, pipeline["id"], jobs)
+                if cucumber:
+                    dataset.cucumber_reports.append(cucumber)
+                    continue
                 report = self._download_html_report(project, pipeline["id"], jobs)
                 if report:
                     dataset.html_reports.append(report)
@@ -132,6 +149,45 @@ class GitLabExtractor:
                 row["pipeline_id"] = job["pipeline_id"]
                 rows.append(row)
         return rows
+
+    def _download_cucumber_report(self, project: Any, pipeline_id: int, jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+        logger.info("Downloading cucumber.json pipeline_id=%s", pipeline_id)
+        candidate_paths = (
+            "target/cucumber-reports/cucumber.json",
+            "target/cucumber.json",
+            "target/cucumber-report/cucumber.json",
+        )
+        for job_row in jobs:
+            for report_path in candidate_paths:
+                try:
+                    job = project.jobs.get(job_row["id"])
+                    content = job.artifact(report_path)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug(
+                        "cucumber.json not available pipeline_id=%s job_id=%s path=%s error=%s",
+                        pipeline_id,
+                        job_row["id"],
+                        report_path,
+                        exc,
+                    )
+                    continue
+                if not content:
+                    continue
+                logger.info(
+                    "Downloaded cucumber.json pipeline_id=%s job_id=%s path=%s",
+                    pipeline_id,
+                    job_row["id"],
+                    report_path,
+                )
+                return {
+                    "project_id": project.id,
+                    "pipeline_id": pipeline_id,
+                    "job_id": job_row["id"],
+                    "path": report_path,
+                    "content": content.decode("utf-8", errors="ignore") if isinstance(content, bytes) else str(content),
+                }
+        logger.warning("No cucumber.json found for pipeline_id=%s", pipeline_id)
+        return None
 
     def _download_html_report(self, project: Any, pipeline_id: int, jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
         logger.info("Downloading html report pipeline_id=%s", pipeline_id)

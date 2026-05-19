@@ -7,8 +7,9 @@ from typing import Any
 
 import pandas as pd
 
+from collector.cucumber_parser import ParsedCucumberReport, ParsedScenario, procesar_cucumber_json
 from collector.extractor import RawDataset
-from collector.html_report_parser import HtmlReportParser
+from collector.html_report_parser import HtmlReportParser, ParsedHtmlReport, ParsedTestResult
 from collector.schedule_metrics import detect_schedule_name, schedule_variables, variables_by_pipeline
 from collector.utils import normalize_status, parse_datetime, safe_float, truncate
 
@@ -192,8 +193,9 @@ class GitLabTransformer:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         logger_rows: list[dict[str, Any]] = []
         test_rows: list[dict[str, Any]] = []
-        parser = HtmlReportParser()
-        reports_by_pipeline = {int(row["pipeline_id"]): row for row in raw.html_reports}
+        html_parser = HtmlReportParser()
+        cucumber_by_pipeline = {int(row["pipeline_id"]): row for row in raw.cucumber_reports}
+        html_by_pipeline = {int(row["pipeline_id"]): row for row in raw.html_reports}
         raw_schedules_by_gitlab_id = {int(row["id"]): row for row in raw.schedules}
         schedule_by_pipeline = {int(row["pipeline_id"]): int(row["schedule_id"]) for row in raw.schedule_pipeline_links}
         transformed_schedule_ids = {int(row["id"]) for row in data.schedules}
@@ -204,12 +206,16 @@ class GitLabTransformer:
             has_schedule_marker = pipeline.get("source") == "schedule" or "SCHEDULE_NAME" in variables or schedule_id is not None
             if not has_schedule_marker:
                 continue
-            report_row = reports_by_pipeline.get(int(pipeline["id"]))
-            if not report_row:
+
+            metrics = self._parse_metrics(
+                pipeline_id=int(pipeline["id"]),
+                cucumber_row=cucumber_by_pipeline.get(int(pipeline["id"])),
+                html_row=html_by_pipeline.get(int(pipeline["id"])),
+                html_parser=html_parser,
+            )
+            if metrics is None or metrics["total"] == 0:
                 continue
-            parsed_report = parser.parse(report_row["content"])
-            if parsed_report.total_tests == 0:
-                continue
+
             schedule = raw_schedules_by_gitlab_id.get(schedule_id or 0)
             schedule_name = detect_schedule_name(pipeline, variables, schedule)
             if schedule_id is None:
@@ -232,39 +238,96 @@ class GitLabTransformer:
                     }
                 )
                 transformed_schedule_ids.add(schedule_id)
-            status = "failed" if parsed_report.failed_count > 0 else "success"
+            status = "failed" if metrics["fail"] > 0 else "success"
             logger_rows.append(
                 {
                     "schedule_id": schedule_id,
                     "schedule_name": schedule_name,
                     "pipeline_id": pipeline["id"],
-                    "execution_date": parsed_report.execution_date or pipeline.get("started_at") or pipeline.get("created_at"),
+                    "execution_date": metrics["execution_date"] or pipeline.get("started_at") or pipeline.get("created_at"),
                     "status": status,
-                    "duration": parsed_report.duration or pipeline.get("duration"),
+                    "duration": metrics["duration"] or pipeline.get("duration"),
                     "commit_sha": pipeline.get("sha"),
                     "branch": pipeline.get("ref"),
-                    "pass_count": parsed_report.passed_count,
-                    "fail_count": parsed_report.failed_count,
-                    "skip_count": parsed_report.skipped_count,
-                    "passed_count": parsed_report.passed_count,
-                    "failed_count": parsed_report.failed_count,
-                    "skipped_count": parsed_report.skipped_count,
-                    "total_tests": parsed_report.total_tests,
-                    "report_hash": parsed_report.report_hash,
+                    "pass_count": metrics["pass"],
+                    "fail_count": metrics["fail"],
+                    "skip_count": metrics["skip"],
+                    "passed_count": metrics["pass"],
+                    "failed_count": metrics["fail"],
+                    "skipped_count": metrics["skip"],
+                    "total_tests": metrics["total"],
+                    "report_hash": metrics["report_hash"],
                 }
             )
-            for test in parsed_report.test_results:
+            for test in metrics["tests"]:
                 test_rows.append(
                     {
                         "pipeline_id": pipeline["id"],
-                        "test_name": test.test_name,
-                        "status": test.status,
-                        "failed_step": test.failed_step,
-                        "error_message": test.error_message,
-                        "duration": test.duration,
+                        "test_name": test["test_name"],
+                        "status": test["status"],
+                        "failed_step": test["failed_step"],
+                        "error_message": test["error_message"],
+                        "duration": test["duration"],
                     }
                 )
         return logger_rows, test_rows
+
+    def _parse_metrics(
+        self,
+        pipeline_id: int,
+        cucumber_row: dict[str, Any] | None,
+        html_row: dict[str, Any] | None,
+        html_parser: HtmlReportParser,
+    ) -> dict[str, Any] | None:
+        if cucumber_row:
+            parsed = procesar_cucumber_json(cucumber_row.get("content"))
+            return self._metrics_from_cucumber(parsed)
+        if html_row:
+            parsed_html = html_parser.parse(html_row["content"])
+            return self._metrics_from_html(parsed_html)
+        return None
+
+    def _metrics_from_cucumber(self, parsed: ParsedCucumberReport) -> dict[str, Any]:
+        return {
+            "pass": parsed.counts["pass"],
+            "fail": parsed.counts["fail"],
+            "skip": parsed.counts["skip"],
+            "total": parsed.counts["total"],
+            "execution_date": parsed.execution_date,
+            "duration": parsed.duration,
+            "report_hash": parsed.report_hash,
+            "tests": [self._test_from_cucumber(scenario) for scenario in parsed.scenarios],
+        }
+
+    def _metrics_from_html(self, parsed: ParsedHtmlReport) -> dict[str, Any]:
+        return {
+            "pass": parsed.passed_count,
+            "fail": parsed.failed_count,
+            "skip": parsed.skipped_count,
+            "total": parsed.total_tests,
+            "execution_date": parsed.execution_date,
+            "duration": parsed.duration,
+            "report_hash": parsed.report_hash,
+            "tests": [self._test_from_html(test) for test in parsed.test_results],
+        }
+
+    def _test_from_cucumber(self, scenario: ParsedScenario) -> dict[str, Any]:
+        return {
+            "test_name": f"{scenario.feature} :: {scenario.name}" if scenario.feature else scenario.name,
+            "status": scenario.status,
+            "failed_step": scenario.failed_step,
+            "error_message": scenario.error_message,
+            "duration": scenario.duration_seconds or None,
+        }
+
+    def _test_from_html(self, test: ParsedTestResult) -> dict[str, Any]:
+        return {
+            "test_name": test.test_name,
+            "status": test.status,
+            "failed_step": test.failed_step,
+            "error_message": test.error_message,
+            "duration": test.duration,
+        }
 
     def _resolve_schedule_id(self, pipeline: dict[str, Any], variables: dict[str, str], schedules: list[dict[str, Any]]) -> int | None:
         for key in ("CI_PIPELINE_SCHEDULE_ID", "PIPELINE_SCHEDULE_ID", "SCHEDULE_ID"):
