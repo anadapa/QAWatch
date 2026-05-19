@@ -2,7 +2,7 @@
 
 **Fecha de Creación:** May 18, 2026  
 **Proyecto:** GitLab Pipeline Analytics  
-**Última Actualización:** May 18, 2026
+**Última Actualización:** May 19, 2026
 
 ---
 
@@ -23,6 +23,7 @@ Contiene estado actual, decisiones técnicas, limitaciones conocidas y puntos de
 - [x] **Docker Compose:** Local development setup
 - [x] **Logging:** Estructurado con niveles configurables
 - [x] **Testing:** Base pytest implementada (unit + integration)
+- [x] **Metrics Extraction:** Migrado a Cucumber JSON (robusto)
 - [ ] **API REST:** No implementada (roadmap)
 - [ ] **Alertas:** No implementadas (roadmap)
 - [ ] **ML Prediction:** No implementada (roadmap)
@@ -36,6 +37,7 @@ Contiene estado actual, decisiones técnicas, limitaciones conocidas y puntos de
 | Streamlit      | 1.40.2  | Última stable             |
 | SQLAlchemy     | 2.0.36  | Sintaxis moderna (2.0)    |
 | Docker Compose | -       | Cualquier versión reciente |
+| python-gitlab  | 4.13+   | Para descargar artefactos |
 
 ---
 
@@ -47,7 +49,7 @@ Contiene estado actual, decisiones técnicas, limitaciones conocidas y puntos de
 
 **Razón:** Minimizar carga de API, evitar sincronización full en cada corrida
 
-**Implicación:** 
+**Implicación:**
 - La BD debe persistir `updated_at_gitlab` en tabla `executions`
 - Primera corrida usa `GITLAB_INITIAL_LOOKBACK_DAYS` para ventana
 - Cambios en GitLab posteriores a última sincronización se capturan automáticamente
@@ -76,7 +78,50 @@ session.execute(insert_stmt)
 
 ---
 
-### 3. Streamlit para Dashboard
+### 3. Extracción de Métricas: Cucumber JSON (Nuevo - May 19, 2026)
+
+**Decisión:** Descargar y parsear target/cucumber-reports/cucumber.json en lugar de raspar HTML
+
+**Razón:** 
+- Formato estructurado, no depende de cambios en CSS/JS de ExtentReports
+- Clara clasificación de escenarios (passed/failed/skipped)
+- Fallback a HTML si cucumber.json no existe
+
+**Implementación**
+- Nueva función: collector/cucumber_parser.py::procesar_cucumber_json(content: str)
+- Lógica en extractor.py: _download_cucumber_report(project, pipeline_id, jobs)
+- Transformer prefiere cucumber.json sobre HTML
+
+**Clasificación de Escenarios:** 
+- **Passed:** todos los steps tienen status == "passed"
+- **failed:** al menos un step con status == "failed"
+- **Skipped:** tiene steps con "skipped"/"pending" y ninguno "failed"
+
+- **Manejo de Errores:**
+- **Si cucumber.json no existe:** registra warning, retorna ceros, continúa ETL
+- **Parser robusto:** tolera múltiples formatos JSON, retorna defaults en excepción
+---
+
+### 4. Pipeline Solo para Scheduled (Nuevo - May 19, 2026)
+
+**Decisión:** Solo descargar artefactos para pipelines asociados con schedules
+
+**Razón:** 
+- Pipelines por push no generan reportes (evita 404s)
+- Reduce llamadas innecesarias a API
+- Enfoque en pipelines de testing automated
+
+**Implementación:** 
+- Extractor crea pipeline_ids_with_schedule set desde schedule_pipeline_links
+- Solo intenta descargar reports (HTML/cucumber.json) para estos pipeline_ids
+- Logging: debug cuando se salta pipeline sin schedule
+
+- **Código:**
+  pipeline_ids_with_schedule = {link["pipeline_id"] for link in links}
+  if pipeline["id"] in pipeline_ids_with_schedule:
+  report = self._download_cucumber_report(...)  # o HTML fallback
+---
+### 5. Streamlit para Dashboard
 
 **Decisión:** Streamlit over Flask/FastAPI
 
@@ -84,26 +129,23 @@ session.execute(insert_stmt)
 
 **Implicación:**
 - No escalable a cientos de usuarios concurrentes
-- Recargas full en cada interacción (cacheado con `@st.cache_data`)
+- Recargas full en cada interacción (cacheado con @st.cache_data)
 - Ideal para equipos internos de 5-20 usuarios
 
-**Alternativa futura:** Migrar a Dash/Plotly o FastAPI + React si se necesita escala
-
+Alternativa futura: Migrar a Dash/Plotly o FastAPI + React si se necesita escala
 ---
 
-### 4. SQLAlchemy ORM (vs Raw SQL)
+### 6. SQLAlchemy ORM (vs Raw SQL)
 
 **Decisión:** Modelos declarativos SQLAlchemy
 
 **Razón:** Type safety, abstracción DB, relaciones automáticas
 
-**Implicación:** 
+**Implicación:**
 - Queries complejas pueden ser verbosas
-- Migrations manuales en `database/migrations/`
+- Migrations manuales en database/migrations/
 - No se usa Alembic (out of scope)
-
 ---
-
 ## 🏗️ Decisiones de Arquitectura
 
 ### Separación de Concerns
@@ -206,6 +248,22 @@ ALTER TABLE pipelines ADD COLUMN deleted_at TIMESTAMP NULL;
 **Solución Futura:** Celery con múltiples workers por proyecto
 
 ---
+### Artefactos de Pipelines (Nuevo - May 19, 2026)
+
+**Problema:** Cucumber JSON y HTML pueden no estar generados para todos los pipelines
+
+**Impacto:** Pipelines sin reportes quedan con métricas en 0
+
+**Solución Actual:** 
+- Validación en transformer: si no hay report, skip pipeline
+- Logging warning cuando falta artefacto
+- Fallback a HTML si cucumber.json no existe
+
+**Solución Futura:**
+- Reintentar descarga en siguiente corrida incremental
+- Alertas si tasa de missing reports > threshold
+
+---
 
 ## 🚨 Gotchas Comunes
 
@@ -264,6 +322,47 @@ CREATE INDEX idx_jobs_status ON jobs(status);
 ```
 
 ---
+### 5. Cucumber JSON Missing (Nuevo - May 19, 2026)
+
+**Error:** Warning: No cucumber.json found for pipeline_id=XXXX
+
+**Causa:** Pipeline sin artefactos o job que no generó cucumber.json
+
+**Solución:**
+- Verificar que job ejecuta pytest con --cucumber-json flag
+- Revisar logs del pipeline en GitLab
+- Pipeline se procesa pero con métricas en 0 (no está crítico)
+
+## 📝 Nuevas Columnas en Pipeline (May 19, 2026)
+**Campos Agregados a Tabla Pipeline**
+```sql
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_pass INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_fail INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS tests_skip INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS estado_global VARCHAR(32);
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS url_reporte_estatico VARCHAR(1024);
+```
+**Definición en SQLAlchemy**
+```python
+# database/models.py
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Integer, String
+
+class Pipeline(Base):
+    __tablename__ = "pipelines"
+    
+    tests_pass: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tests_fail: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tests_skip: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estado_global: Mapped[str | None] = mapped_column(String(32))
+    url_reporte_estatico: Mapped[str | None] = mapped_column(String(1024))
+```
+**Semántica**
+- tests_pass: Count de escenarios con todos los steps "passed"
+- tests_fail: Count de escenarios con al menos un step "failed"
+- tests_skip: Count de escenarios con steps "skipped"/"pending" y sin "failed"
+- estado_global: "success", "failed", "skipped", o "unknown"
+- url_reporte_estatico: URL al artefacto HTML (ExtentReports) para visualización
 
 ## 📝 Convenciones de Código
 
@@ -533,3 +632,27 @@ R: Revisar tabla `executions` (última corrida), logs de error, y alertas si `ti
 **Documento generado:** May 18, 2026  
 **Para dudas o actualizaciones:** Consultar schedule.md o README.md  
 **Estado:** Producción-ready
+
+## 🔄 Cambios Recientes (May 19, 2026)
+**Extractor y Transformer - Metricas de Cucumber**
+- ✅ Nuevo archivo: collector/cucumber_parser.py con procesar_cucumber_json()
+- ✅ Filtrado de pipelines en extractor: solo scheduled pipelines descargan artefactos
+- ✅ Nueva función extractor._download_cucumber_report() para descargar cucumber.json
+- ✅ Actualización en transformer para preferir cucumber.json sobre HTML
+- ✅ Nuevas columnas en Pipeline: tests_pass, tests_fail, tests_skip, estado_global, url_reporte_estatico
+- ✅ Schema migration statements en database/connection.py::ensure_runtime_schema()
+
+**Cómo Validar Cambios**
+# 1. Ejecutar collector en modo once
+COLLECTOR_RUN_MODE=once docker compose run --rm collector
+
+# 2. Revisar logs para:
+#    - "Found X pipelines with schedule for project_id=YYY"
+#    - "Skipping html report download for pipeline_id=ZZZ (no schedule associated)"
+#    - "Downloaded cucumber.json pipeline_id=AAA job_id=BBB"
+#    - "Warning: No cucumber.json found for pipeline_id=CCC" (si aplica)
+
+# 3. Verificar DB con:
+docker compose exec postgres psql -U gitlab -d gitlab_analytics
+SELECT tests_pass, tests_fail, tests_skip, estado_global, created_at_db FROM pipelines ORDER BY created_at_db DESC LIMIT 5;
+
